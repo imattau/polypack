@@ -264,3 +264,50 @@ jobs:
         with:
           # allow re-running a release without failing on already-uploaded files
           skip-existing: true
+
+  npack:
+    name: Publish npack package
+    needs: release-candidate
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      NPACK_VERSION: 0.11.6
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Get the npack CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v${NPACK_VERSION}" --repo imattau/npack \
+            --pattern "npack_${NPACK_VERSION}_amd64.deb" --dir "$RUNNER_TEMP/npack-deb"
+          dpkg-deb -x "$RUNNER_TEMP"/npack-deb/*.deb "$RUNNER_TEMP/npack-root"
+          sudo install -m 0755 "$RUNNER_TEMP/npack-root/usr/bin/npack" /usr/local/bin/npack
+          npack --version
+
+      - name: Build the .npk
+        env:
+          PUBLISHER: ${{ vars.NOSTR_PUBLISHER }}
+        run: |
+          test -n "$PUBLISHER" || { echo "::error::set the repository variable NOSTR_PUBLISHER"; exit 1; }
+          packaging/npk/build.sh "${TAG#v}" "$PUBLISHER" npk-out
+
+      - name: Attach the .npk to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" npk-out/*.npk npk-out/*.manifest.json --clobber
+
+      - name: Publish the release to Nostr
+        env:
+          NOSTR_SECRET_KEY: ${{ secrets.NOSTR_SECRET_KEY }}
+          NOSTR_RELAYS: ${{ vars.NOSTR_RELAYS }}
+        run: packaging/npk/publish.sh npk-out "$TAG"
